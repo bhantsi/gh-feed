@@ -22,7 +22,16 @@ except ImportError:
         UNIX_LIKE = None  # No keyboard input support
 
 # Version information
-__version__ = "0.1.3"
+# Read the installed package version so it can't drift from pyproject.toml;
+# fall back to the hard-coded value when running from a plain source checkout.
+try:
+    from importlib.metadata import version as _pkg_version, PackageNotFoundError
+    try:
+        __version__ = _pkg_version("gh-feed")
+    except PackageNotFoundError:
+        __version__ = "0.1.9"
+except ImportError:  # Python 3.7 has no importlib.metadata
+    __version__ = "0.1.9"
 
 API_URL = "https://api.github.com/users/{}/events"
 
@@ -216,33 +225,43 @@ def display_activity(events, filter_types=None):
         created_at = event.get("created_at", "")
         timestamp = f"({time_ago(created_at)})" if created_at else ""
 
+        # GitHub changes payload shapes over time (e.g. PushEvent no longer
+        # includes "commits"), so read every payload field defensively.
+        payload = event.get("payload") or {}
+        action = (payload.get("action") or "updated").capitalize()
+
         if event_type == "PushEvent":
-            commit_count = len(event["payload"]["commits"])
-            message = f"- Pushed {commit_count} commit{'s' if commit_count > 1 else ''} to {repo} {timestamp}"
+            commits = payload.get("commits")
+            if commits is not None:
+                commit_count = len(commits)
+                message = f"- Pushed {commit_count} commit{'s' if commit_count != 1 else ''} to {repo} {timestamp}"
+            else:
+                branch = (payload.get("ref") or "").replace("refs/heads/", "")
+                where = f"{branch} in {repo}" if branch else repo
+                message = f"- Pushed to {where} {timestamp}"
         elif event_type == "IssuesEvent":
-            action = event["payload"]["action"]
-            message = f"- {action.capitalize()} an issue in {repo} {timestamp}"
+            message = f"- {action} an issue in {repo} {timestamp}"
         elif event_type == "WatchEvent":
             message = f"- Starred {repo} {timestamp}"
         elif event_type == "CreateEvent":
-            ref_type = event["payload"]["ref_type"]
+            ref_type = payload.get("ref_type") or "ref"
             message = f"- Created a new {ref_type} in {repo} {timestamp}"
         elif event_type == "ForkEvent":
-            forkee = event["payload"]["forkee"]["full_name"]
-            message = f"- Forked {repo} to {forkee} {timestamp}"
+            forkee = (payload.get("forkee") or {}).get("full_name")
+            target = f" to {forkee}" if forkee else ""
+            message = f"- Forked {repo}{target} {timestamp}"
         elif event_type == "PullRequestEvent":
-            action = event["payload"]["action"]
-            message = f"- {action.capitalize()} a pull request in {repo} {timestamp}"
+            message = f"- {action} a pull request in {repo} {timestamp}"
         elif event_type == "PullRequestReviewCommentEvent":
             message = f"- Commented on a pull request in {repo} {timestamp}"
         elif event_type == "DeleteEvent":
-            ref_type = event["payload"]["ref_type"]
-            ref = event["payload"]["ref"]
+            ref_type = payload.get("ref_type") or "ref"
+            ref = payload.get("ref") or ""
             message = f"- Deleted {ref_type} '{ref}' in {repo} {timestamp}"
         elif event_type == "ReleaseEvent":
-            action = event["payload"]["action"]
-            release_name = event["payload"]["release"]["name"]
-            message = f"- {action.capitalize()} release '{release_name}' in {repo} {timestamp}"
+            release = payload.get("release") or {}
+            release_name = release.get("name") or release.get("tag_name") or "untitled"
+            message = f"- {action} release '{release_name}' in {repo} {timestamp}"
         else:
             message = f"- {event_type} in {repo} {timestamp}"
 
